@@ -7,27 +7,48 @@
 */
 
 #pragma once
-
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
-//==============================================================================
-/**
-*/
-class AngelicReverseDelayAudioProcessorEditor  : public juce::AudioProcessorEditor
+class AngelicReverseDelayAudioProcessorEditor : public juce::AudioProcessorEditor
 {
 public:
-    AngelicReverseDelayAudioProcessorEditor (AngelicReverseDelayAudioProcessor&);
+    AngelicReverseDelayAudioProcessorEditor(AngelicReverseDelayAudioProcessor&);
     ~AngelicReverseDelayAudioProcessorEditor() override;
 
-    //==============================================================================
-    void paint (juce::Graphics&) override;
+    void paint(juce::Graphics&) override;
     void resized() override;
 
 private:
-    // This reference is provided as a quick way for your editor to
-    // access the processor object that created it.
     AngelicReverseDelayAudioProcessor& audioProcessor;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AngelicReverseDelayAudioProcessorEditor)
+    juce::Slider delayTimeSlider;
+    juce::Slider feedbackSlider;
+    juce::Slider mixSlider;
+    juce::Slider pitchSlider;
+    juce::Slider detuneSlider;
+    juce::Slider crossFBSlider;
+    juce::Slider lrOffsetSlider;
+    
+    juce::ToggleButton reverseButton;
+
+    juce::Label delayTimeLabel;
+    juce::Label feedbackLabel;
+    juce::Label mixLabel;
+    juce::Label pitchLabel;
+    juce::Label detuneLabel;
+    juce::Label crossFBLabel;
+    juce::Label lrOffsetLabel;
+    juce::Label reverseLabel;
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> delayTimeAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> feedbackAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> pitchAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> detuneAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> crossFBAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> lrOffsetAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> reverseAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AngelicReverseDelayAudioProcessorEditor)
 };
