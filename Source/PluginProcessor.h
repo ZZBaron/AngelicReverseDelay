@@ -51,13 +51,17 @@ private:
     int writePosition = 0;
     
     // Reverse delay buffers (ping-pong dual buffer system)
-    juce::AudioBuffer<float> reverseBufferL[2];  // Two buffers for ping-pong
+    juce::AudioBuffer<float> reverseBufferL[2];
     juce::AudioBuffer<float> reverseBufferR[2];
-    int reverseWritePos = 0;       // Position in buffer being written
-    int reverseReadPos = 0;        // Position in buffer being read (backwards)
-    int currentReverseBuffer = 0;  // Which buffer is currently being written (0 or 1)
+    int reverseWritePos = 0;
+    int reverseReadPos = 0;
+    int currentReverseBuffer = 0;
     bool isRecordingReverse = true;
-    float crossfadePosition = 0.0f;
+    
+    // Crossfade state
+    int crossfadeLengthSamples = 0;
+    int crossfadeCounter = 0;
+    bool isInCrossfade = false;
     
     double currentSampleRate = 44100.0;
     

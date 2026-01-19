@@ -153,13 +153,19 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     reverseBufferR[0].clear();
     reverseBufferR[1].clear();
 
+    // Initialize positions
     writePosition = 0;
     reverseWritePos = 0;
     reverseReadPos = 0;
     currentReverseBuffer = 0;
     isRecordingReverse = true;
-    crossfadePosition = 0.0f;
+    
+    // Initialize crossfade state
+    crossfadeLengthSamples = static_cast<int>(sampleRate * 0.05f); // 50ms default
+    crossfadeCounter = 0;
+    isInCrossfade = false;
 
+    // Initialize smoothed parameters
     smoothedDelayTime.reset(sampleRate, 0.05);
     smoothedFeedback.reset(sampleRate, 0.05);
     smoothedMix.reset(sampleRate, 0.05);
@@ -317,8 +323,9 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
     int delaySamples = static_cast<int>(delayTime * currentSampleRate);
     delaySamples = juce::jlimit(100, reverseBufferL[0].getNumSamples(), delaySamples);
     
-    // Crossfade duration in samples (10ms)
-    const int crossfadeSamples = static_cast<int>(currentSampleRate * 0.01f);
+    // Crossfade duration: 50ms for smooth transitions
+    crossfadeLengthSamples = static_cast<int>(currentSampleRate * 0.05f);
+    crossfadeLengthSamples = juce::jmin(crossfadeLengthSamples, delaySamples / 4);
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
@@ -328,7 +335,7 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
         float inputL = leftChannel[sample];
         float inputR = rightChannel[sample];
 
-        // Determine which buffers we're using
+        // Determine buffer indices
         int writeBuffer = currentReverseBuffer;
         int readBuffer = 1 - currentReverseBuffer;
         
@@ -336,44 +343,80 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
         auto* writeDataR = reverseBufferR[writeBuffer].getWritePointer(0);
         auto* readDataL = reverseBufferL[readBuffer].getReadPointer(0);
         auto* readDataR = reverseBufferR[readBuffer].getReadPointer(0);
+        auto* nextReadDataL = reverseBufferL[writeBuffer].getReadPointer(0);
+        auto* nextReadDataR = reverseBufferR[writeBuffer].getReadPointer(0);
 
-        // Write incoming audio to the write buffer
+        // Write incoming audio
         writeDataL[reverseWritePos] = inputL;
         writeDataR[reverseWritePos] = inputR;
 
-        // Read reversed audio from the read buffer
         float delayedL = 0.0f;
         float delayedR = 0.0f;
-        
-        if (reverseReadPos >= 0 && reverseReadPos < delaySamples)
+
+        // Check if we need to start crossfade
+        if (!isInCrossfade && reverseReadPos >= delaySamples - crossfadeLengthSamples)
         {
-            // Read backwards from the buffer
+            isInCrossfade = true;
+            crossfadeCounter = 0;
+        }
+
+        if (isInCrossfade)
+        {
+            // Dual-pointer crossfade
+            // Read from ending buffer (fadeout)
+            int actualReadPosA = delaySamples - 1 - reverseReadPos;
+            float sampleAL = 0.0f;
+            float sampleAR = 0.0f;
+            
+            if (actualReadPosA >= 0 && actualReadPosA < reverseBufferL[readBuffer].getNumSamples())
+            {
+                sampleAL = readDataL[actualReadPosA];
+                sampleAR = readDataR[actualReadPosA];
+            }
+
+            // Read from beginning of next buffer (fadein)
+            int actualReadPosB = delaySamples - 1 - crossfadeCounter;
+            float sampleBL = 0.0f;
+            float sampleBR = 0.0f;
+            
+            if (actualReadPosB >= 0 && actualReadPosB < reverseBufferL[writeBuffer].getNumSamples())
+            {
+                sampleBL = nextReadDataL[actualReadPosB];
+                sampleBR = nextReadDataR[actualReadPosB];
+            }
+
+            // Calculate crossfade gains using cos/sin for equal power
+            float phase = static_cast<float>(crossfadeCounter) / static_cast<float>(crossfadeLengthSamples);
+            phase = juce::jlimit(0.0f, 1.0f, phase);
+            
+            float gainA = std::cos(phase * juce::MathConstants<float>::halfPi);
+            float gainB = std::sin(phase * juce::MathConstants<float>::halfPi);
+
+            delayedL = sampleAL * gainA + sampleBL * gainB;
+            delayedR = sampleAR * gainA + sampleBR * gainB;
+
+            crossfadeCounter++;
+
+            // End crossfade when complete
+            if (crossfadeCounter >= crossfadeLengthSamples)
+            {
+                isInCrossfade = false;
+                crossfadeCounter = 0;
+            }
+        }
+        else
+        {
+            // Normal reading (no crossfade)
             int actualReadPos = delaySamples - 1 - reverseReadPos;
             
             if (actualReadPos >= 0 && actualReadPos < reverseBufferL[readBuffer].getNumSamples())
             {
                 delayedL = readDataL[actualReadPos];
                 delayedR = readDataR[actualReadPos];
-                
-                // Apply crossfade at boundaries
-                if (reverseReadPos < crossfadeSamples)
-                {
-                    // Fade in at start
-                    float fadeGain = (float)reverseReadPos / (float)crossfadeSamples;
-                    delayedL *= fadeGain;
-                    delayedR *= fadeGain;
-                }
-                else if (reverseReadPos >= delaySamples - crossfadeSamples)
-                {
-                    // Fade out at end
-                    float fadeGain = (float)(delaySamples - reverseReadPos) / (float)crossfadeSamples;
-                    delayedL *= fadeGain;
-                    delayedR *= fadeGain;
-                }
             }
         }
 
-        // Apply feedback by mixing delayed signal back into write buffer
+        // Apply feedback
         if (currentFeedback > 0.01f)
         {
             writeDataL[reverseWritePos] += delayedL * currentFeedback;
@@ -388,7 +431,7 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
         reverseWritePos++;
         reverseReadPos++;
 
-        // Swap buffers when we've filled/emptied the current one
+        // Swap buffers when write buffer is full
         if (reverseWritePos >= delaySamples)
         {
             reverseWritePos = 0;
@@ -399,6 +442,7 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
             reverseBufferR[currentReverseBuffer].clear();
         }
         
+        // Reset read position when complete
         if (reverseReadPos >= delaySamples)
         {
             reverseReadPos = 0;
