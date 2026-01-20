@@ -23,7 +23,9 @@ AngelicReverseDelayAudioProcessor::AngelicReverseDelayAudioProcessor()
 #else
     :
 #endif
-    parameters(*this, nullptr, "PARAMETERS", createParameterLayout())
+    parameters(*this, nullptr, "PARAMETERS", createParameterLayout()),
+    window ( /*initial size*/ maxWindowSize,
+             juce::dsp::WindowingFunction<float>::hann )
 {
 }
 
@@ -188,7 +190,8 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     smoothedMix.setCurrentAndTargetValue(mix->load());
     
     // Pre-generate window for initial delay time
-    generateHanningWindow(static_cast<int>(delayTime->load() * sampleRate));
+    // generateHanningWindow(static_cast<int>(delayTime->load() * sampleRate));
+    // window = juce::dsp::WindowingFunction<float>{ maxBufferSize, juce::dsp::WindowingFunction<float>::hann };
 }
 
 
@@ -334,77 +337,77 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
     
     int delaySamples = static_cast<int>(delayTime * currentSampleRate);
     delaySamples = juce::jlimit(100, reverseBufferL[0].getNumSamples(), delaySamples);
-    
-    // Generate Hanning window for current delay size if needed
-    generateHanningWindow(delaySamples);
+
+    window.fillWindowingTables (delaySamples, juce::dsp::WindowingFunction<float>::hann);
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
-        float currentMix = smoothedMix.getNextValue();
-        float currentFeedback = smoothedFeedback.getNextValue();
-        
+        float currentMix     = smoothedMix.getNextValue();
+        float currentFeedback= smoothedFeedback.getNextValue();
+
         float inputL = leftChannel[sample];
         float inputR = rightChannel[sample];
 
-        // Determine buffer indices
+        // Determine which delay buffers to use
         int writeBuffer = currentReverseBuffer;
-        int readBuffer = 1 - currentReverseBuffer;
-        
+        int readBuffer  = 1 - currentReverseBuffer;
+
         auto* writeDataL = reverseBufferL[writeBuffer].getWritePointer(0);
         auto* writeDataR = reverseBufferR[writeBuffer].getWritePointer(0);
-        auto* readDataL = reverseBufferL[readBuffer].getReadPointer(0);
-        auto* readDataR = reverseBufferR[readBuffer].getReadPointer(0);
+        auto* readDataL  = reverseBufferL[readBuffer].getReadPointer(0);
+        auto* readDataR  = reverseBufferR[readBuffer].getReadPointer(0);
 
-        // Write incoming audio to current position
+        // Write incoming audio to the delay buffer
         writeDataL[reverseWritePos] = inputL;
         writeDataR[reverseWritePos] = inputR;
 
-        // Read from the other buffer in reverse, with Hanning window applied
-        int actualReadPos = delaySamples - 1 - reverseReadPos;
-        
-        float delayedL = 0.0f;
-        float delayedR = 0.0f;
-        
-        if (actualReadPos >= 0 && actualReadPos < delaySamples)
+        // If we’ve reached the end of this block of delay samples, apply window
+        if (reverseWritePos == delaySamples - 1)
         {
-            // Apply Hanning window to the read sample
-            float windowGain = hanningWindow[reverseReadPos];
-            delayedL = readDataL[actualReadPos] * windowGain;
-            delayedR = readDataR[actualReadPos] * windowGain;
+            // Window the *entire* write buffer once
+            window.multiplyWithWindowingTable(writeDataL, delaySamples);
+            window.multiplyWithWindowingTable(writeDataR, delaySamples);
         }
 
-        // Apply feedback to the write buffer with window
+        // Reverse read
+        int actualReadPos = delaySamples - 1 - reverseReadPos;
+
+        float delayedL = 0.0f;
+        float delayedR = 0.0f;
+
+        if (actualReadPos >= 0 && actualReadPos < delaySamples)
+        {
+            // The delay buffer already has the Hann window applied
+            delayedL = readDataL[actualReadPos];
+            delayedR = readDataR[actualReadPos];
+        }
+
+        // Feedback into the write buffer (window already applied above)
         if (currentFeedback > 0.01f && reverseWritePos < delaySamples)
         {
-            float windowGain = hanningWindow[reverseWritePos];
-            writeDataL[reverseWritePos] += delayedL * currentFeedback * windowGain;
-            writeDataR[reverseWritePos] += delayedR * currentFeedback * windowGain;
+            writeDataL[reverseWritePos] += delayedL * currentFeedback;
+            writeDataR[reverseWritePos] += delayedR * currentFeedback;
         }
 
         // Mix dry and wet
-        leftChannel[sample] = inputL * (1.0f - currentMix) + delayedL * currentMix;
+        leftChannel[sample]  = inputL * (1.0f - currentMix) + delayedL * currentMix;
         rightChannel[sample] = inputR * (1.0f - currentMix) + delayedR * currentMix;
 
         // Increment positions
         reverseWritePos++;
         reverseReadPos++;
 
-        // Swap buffers when write buffer is full
         if (reverseWritePos >= delaySamples)
         {
             reverseWritePos = 0;
             currentReverseBuffer = 1 - currentReverseBuffer;
-            
-            // Clear the new write buffer
+
             reverseBufferL[currentReverseBuffer].clear();
             reverseBufferR[currentReverseBuffer].clear();
         }
-        
-        // Reset read position when complete
+
         if (reverseReadPos >= delaySamples)
-        {
             reverseReadPos = 0;
-        }
     }
 }
 

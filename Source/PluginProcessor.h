@@ -9,12 +9,6 @@
 #pragma once
 #include <JuceHeader.h>
 
-struct ReverseGrain {
-    float phase = 0.0f;          // 0.0 to 1.0
-    float currentDelayMag = 0.0f; // Captured delay length for this grain
-    bool isActive = false;
-};
-
 class AngelicReverseDelayAudioProcessor : public juce::AudioProcessor
 {
 public:
@@ -51,21 +45,23 @@ public:
     juce::AudioProcessorValueTreeState parameters;
     
 private:
+    static constexpr size_t maxWindowSize = 96000;
+
     // Forward delay buffers
     juce::AudioBuffer<float> delayBufferL;
     juce::AudioBuffer<float> delayBufferR;
     int writePosition = 0;
     
-    // Reverse delay buffers (ping-pong dual buffer system)
+    // Reverse delay: dual buffers with crossfade
     juce::AudioBuffer<float> reverseBufferL[2];
     juce::AudioBuffer<float> reverseBufferR[2];
-    int reverseWritePos = 0;
-    int reverseReadPos = 0;
-    int currentReverseBuffer = 0;
     
-    // Hanning window for smooth transitions
-    std::vector<float> hanningWindow;
-    int currentWindowSize = 0;
+    int currentWriteBuffer = 0;
+    int writePos = 0;
+    int readPos = 0;
+    int crossfadePos = 0;
+    int currentGrainSize = 0;
+    bool isInCrossfade = false;
     
     double currentSampleRate = 44100.0;
     
@@ -73,8 +69,7 @@ private:
     juce::SmoothedValue<float> smoothedFeedback;
     juce::SmoothedValue<float> smoothedMix;
     
-    // Helper to generate Hanning window
-    void generateHanningWindow(int size);
+    juce::dsp::WindowingFunction<float> window;
     
     // Processing methods
     void processForwardDelay(juce::AudioBuffer<float>& buffer, int numSamples, 
