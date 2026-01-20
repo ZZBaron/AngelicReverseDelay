@@ -9,6 +9,12 @@
 #pragma once
 #include <JuceHeader.h>
 
+struct ReverseGrain {
+    float phase = 0.0f;          // 0.0 to 1.0
+    float currentDelayMag = 0.0f; // Captured delay length for this grain
+    bool isActive = false;
+};
+
 class AngelicReverseDelayAudioProcessor : public juce::AudioProcessor
 {
 public:
@@ -56,18 +62,19 @@ private:
     int reverseWritePos = 0;
     int reverseReadPos = 0;
     int currentReverseBuffer = 0;
-    bool isRecordingReverse = true;
     
-    // Crossfade state
-    int crossfadeLengthSamples = 0;
-    int crossfadeCounter = 0;
-    bool isInCrossfade = false;
+    // Hanning window for smooth transitions
+    std::vector<float> hanningWindow;
+    int currentWindowSize = 0;
     
     double currentSampleRate = 44100.0;
     
     juce::SmoothedValue<float> smoothedDelayTime;
     juce::SmoothedValue<float> smoothedFeedback;
     juce::SmoothedValue<float> smoothedMix;
+    
+    // Helper to generate Hanning window
+    void generateHanningWindow(int size);
     
     // Processing methods
     void processForwardDelay(juce::AudioBuffer<float>& buffer, int numSamples, 

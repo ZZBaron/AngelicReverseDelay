@@ -129,6 +129,21 @@ void AngelicReverseDelayAudioProcessor::changeProgramName(int index, const juce:
 {
 }
 
+void AngelicReverseDelayAudioProcessor::generateHanningWindow(int size)
+{
+    if (size == currentWindowSize && !hanningWindow.empty())
+        return;
+    
+    currentWindowSize = size;
+    hanningWindow.resize(size);
+    
+    for (int i = 0; i < size; ++i)
+    {
+        // Hanning window: w(n) = 0.5 * (1 - cos(2π * n / (N-1)))
+        hanningWindow[i] = 0.5f * (1.0f - std::cos(2.0f * juce::MathConstants<float>::pi * i / (size - 1)));
+    }
+}
+
 void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
@@ -158,12 +173,6 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     reverseWritePos = 0;
     reverseReadPos = 0;
     currentReverseBuffer = 0;
-    isRecordingReverse = true;
-    
-    // Initialize crossfade state
-    crossfadeLengthSamples = static_cast<int>(sampleRate * 0.05f); // 50ms default
-    crossfadeCounter = 0;
-    isInCrossfade = false;
 
     // Initialize smoothed parameters
     smoothedDelayTime.reset(sampleRate, 0.05);
@@ -177,6 +186,9 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     smoothedDelayTime.setCurrentAndTargetValue(delayTime->load());
     smoothedFeedback.setCurrentAndTargetValue(feedback->load());
     smoothedMix.setCurrentAndTargetValue(mix->load());
+    
+    // Pre-generate window for initial delay time
+    generateHanningWindow(static_cast<int>(delayTime->load() * sampleRate));
 }
 
 
@@ -323,9 +335,8 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
     int delaySamples = static_cast<int>(delayTime * currentSampleRate);
     delaySamples = juce::jlimit(100, reverseBufferL[0].getNumSamples(), delaySamples);
     
-    // Crossfade duration: 50ms for smooth transitions
-    crossfadeLengthSamples = static_cast<int>(currentSampleRate * 0.05f);
-    crossfadeLengthSamples = juce::jmin(crossfadeLengthSamples, delaySamples / 4);
+    // Generate Hanning window for current delay size if needed
+    generateHanningWindow(delaySamples);
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
@@ -343,84 +354,31 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
         auto* writeDataR = reverseBufferR[writeBuffer].getWritePointer(0);
         auto* readDataL = reverseBufferL[readBuffer].getReadPointer(0);
         auto* readDataR = reverseBufferR[readBuffer].getReadPointer(0);
-        auto* nextReadDataL = reverseBufferL[writeBuffer].getReadPointer(0);
-        auto* nextReadDataR = reverseBufferR[writeBuffer].getReadPointer(0);
 
-        // Write incoming audio
+        // Write incoming audio to current position
         writeDataL[reverseWritePos] = inputL;
         writeDataR[reverseWritePos] = inputR;
 
+        // Read from the other buffer in reverse, with Hanning window applied
+        int actualReadPos = delaySamples - 1 - reverseReadPos;
+        
         float delayedL = 0.0f;
         float delayedR = 0.0f;
-
-        // Check if we need to start crossfade
-        if (!isInCrossfade && reverseReadPos >= delaySamples - crossfadeLengthSamples)
+        
+        if (actualReadPos >= 0 && actualReadPos < delaySamples)
         {
-            isInCrossfade = true;
-            crossfadeCounter = 0;
+            // Apply Hanning window to the read sample
+            float windowGain = hanningWindow[reverseReadPos];
+            delayedL = readDataL[actualReadPos] * windowGain;
+            delayedR = readDataR[actualReadPos] * windowGain;
         }
 
-        if (isInCrossfade)
+        // Apply feedback to the write buffer with window
+        if (currentFeedback > 0.01f && reverseWritePos < delaySamples)
         {
-            // Dual-pointer crossfade
-            // Read from ending buffer (fadeout)
-            int actualReadPosA = delaySamples - 1 - reverseReadPos;
-            float sampleAL = 0.0f;
-            float sampleAR = 0.0f;
-            
-            if (actualReadPosA >= 0 && actualReadPosA < reverseBufferL[readBuffer].getNumSamples())
-            {
-                sampleAL = readDataL[actualReadPosA];
-                sampleAR = readDataR[actualReadPosA];
-            }
-
-            // Read from beginning of next buffer (fadein)
-            int actualReadPosB = delaySamples - 1 - crossfadeCounter;
-            float sampleBL = 0.0f;
-            float sampleBR = 0.0f;
-            
-            if (actualReadPosB >= 0 && actualReadPosB < reverseBufferL[writeBuffer].getNumSamples())
-            {
-                sampleBL = nextReadDataL[actualReadPosB];
-                sampleBR = nextReadDataR[actualReadPosB];
-            }
-
-            // Calculate crossfade gains using cos/sin for equal power
-            float phase = static_cast<float>(crossfadeCounter) / static_cast<float>(crossfadeLengthSamples);
-            phase = juce::jlimit(0.0f, 1.0f, phase);
-            
-            float gainA = std::cos(phase * juce::MathConstants<float>::halfPi);
-            float gainB = std::sin(phase * juce::MathConstants<float>::halfPi);
-
-            delayedL = sampleAL * gainA + sampleBL * gainB;
-            delayedR = sampleAR * gainA + sampleBR * gainB;
-
-            crossfadeCounter++;
-
-            // End crossfade when complete
-            if (crossfadeCounter >= crossfadeLengthSamples)
-            {
-                isInCrossfade = false;
-                crossfadeCounter = 0;
-            }
-        }
-        else
-        {
-            // Normal reading (no crossfade)
-            int actualReadPos = delaySamples - 1 - reverseReadPos;
-            
-            if (actualReadPos >= 0 && actualReadPos < reverseBufferL[readBuffer].getNumSamples())
-            {
-                delayedL = readDataL[actualReadPos];
-                delayedR = readDataR[actualReadPos];
-            }
-        }
-
-        // Apply feedback
-        if (currentFeedback > 0.01f)
-        {
-            writeDataL[reverseWritePos] += delayedL * currentFeedback;
-            writeDataR[reverseWritePos] += delayedR * currentFeedback;
+            float windowGain = hanningWindow[reverseWritePos];
+            writeDataL[reverseWritePos] += delayedL * currentFeedback * windowGain;
+            writeDataR[reverseWritePos] += delayedR * currentFeedback * windowGain;
         }
 
         // Mix dry and wet
