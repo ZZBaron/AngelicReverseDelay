@@ -23,9 +23,7 @@ AngelicReverseDelayAudioProcessor::AngelicReverseDelayAudioProcessor()
 #else
     :
 #endif
-    parameters(*this, nullptr, "PARAMETERS", createParameterLayout()),
-    window ( /*initial size*/ maxWindowSize,
-             juce::dsp::WindowingFunction<float>::hann )
+    parameters(*this, nullptr, "PARAMETERS", createParameterLayout())
 {
 }
 
@@ -131,21 +129,6 @@ void AngelicReverseDelayAudioProcessor::changeProgramName(int index, const juce:
 {
 }
 
-void AngelicReverseDelayAudioProcessor::generateHanningWindow(int size)
-{
-    if (size == currentWindowSize && !hanningWindow.empty())
-        return;
-    
-    currentWindowSize = size;
-    hanningWindow.resize(size);
-    
-    for (int i = 0; i < size; ++i)
-    {
-        // Hanning window: w(n) = 0.5 * (1 - cos(2π * n / (N-1)))
-        hanningWindow[i] = 0.5f * (1.0f - std::cos(2.0f * juce::MathConstants<float>::pi * i / (size - 1)));
-    }
-}
-
 void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
@@ -159,22 +142,20 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     delayBufferL.clear();
     delayBufferR.clear();
 
-    // Dual buffers for reverse mode (ping-pong)
-    reverseBufferL[0].setSize(1, maxBufferSize);
-    reverseBufferL[1].setSize(1, maxBufferSize);
-    reverseBufferR[0].setSize(1, maxBufferSize);
-    reverseBufferR[1].setSize(1, maxBufferSize);
-    
-    reverseBufferL[0].clear();
-    reverseBufferL[1].clear();
-    reverseBufferR[0].clear();
-    reverseBufferR[1].clear();
+    // Initialize grain buffers
+    for (int i = 0; i < numGrains; ++i)
+    {
+        grains[i].bufferL.setSize(1, maxBufferSize);
+        grains[i].bufferR.setSize(1, maxBufferSize);
+        grains[i].bufferL.clear();
+        grains[i].bufferR.clear();
+        grains[i].reset();
+    }
 
     // Initialize positions
     writePosition = 0;
-    reverseWritePos = 0;
-    reverseReadPos = 0;
-    currentReverseBuffer = 0;
+    currentGrainIndex = 0;
+    samplesSinceLastGrainStart = 0;
 
     // Initialize smoothed parameters
     smoothedDelayTime.reset(sampleRate, 0.05);
@@ -188,10 +169,6 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     smoothedDelayTime.setCurrentAndTargetValue(delayTime->load());
     smoothedFeedback.setCurrentAndTargetValue(feedback->load());
     smoothedMix.setCurrentAndTargetValue(mix->load());
-    
-    // Pre-generate window for initial delay time
-    // generateHanningWindow(static_cast<int>(delayTime->load() * sampleRate));
-    // window = juce::dsp::WindowingFunction<float>{ maxBufferSize, juce::dsp::WindowingFunction<float>::hann };
 }
 
 
@@ -335,79 +312,152 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
     auto* leftChannel = buffer.getWritePointer(0);
     auto* rightChannel = totalNumInputChannels > 1 ? buffer.getWritePointer(1) : leftChannel;
     
-    int delaySamples = static_cast<int>(delayTime * currentSampleRate);
-    delaySamples = juce::jlimit(100, reverseBufferL[0].getNumSamples(), delaySamples);
-
-    window.fillWindowingTables (delaySamples, juce::dsp::WindowingFunction<float>::hann);
+    // Calculate grain length based on delay time
+    int grainLength = static_cast<int>(delayTime * currentSampleRate);
+    grainLength = juce::jlimit(100, grains[0].bufferL.getNumSamples(), grainLength);
+    
+    // Calculate overlap interval (50% overlap = grainLength / 2)
+    int overlapInterval = grainLength / 2;
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
-        float currentMix     = smoothedMix.getNextValue();
-        float currentFeedback= smoothedFeedback.getNextValue();
+        float currentMix = smoothedMix.getNextValue();
+        float currentFeedback = smoothedFeedback.getNextValue();
 
         float inputL = leftChannel[sample];
         float inputR = rightChannel[sample];
 
-        // Determine which delay buffers to use
-        int writeBuffer = currentReverseBuffer;
-        int readBuffer  = 1 - currentReverseBuffer;
-
-        auto* writeDataL = reverseBufferL[writeBuffer].getWritePointer(0);
-        auto* writeDataR = reverseBufferR[writeBuffer].getWritePointer(0);
-        auto* readDataL  = reverseBufferL[readBuffer].getReadPointer(0);
-        auto* readDataR  = reverseBufferR[readBuffer].getReadPointer(0);
-
-        // Write incoming audio to the delay buffer
-        writeDataL[reverseWritePos] = inputL;
-        writeDataR[reverseWritePos] = inputR;
-
-        // If we’ve reached the end of this block of delay samples, apply window
-        if (reverseWritePos == delaySamples - 1)
+        // ====================================================================
+        // GRAIN MANAGEMENT: Start new grains at overlap intervals
+        // ====================================================================
+        if (samplesSinceLastGrainStart >= overlapInterval)
         {
-            // Window the *entire* write buffer once
-            window.multiplyWithWindowingTable(writeDataL, delaySamples);
-            window.multiplyWithWindowingTable(writeDataR, delaySamples);
+            // Find next inactive grain
+            int nextGrainIndex = (currentGrainIndex + 1) % numGrains;
+            
+            // Reset and start writing to new grain
+            grains[nextGrainIndex].reset();
+            grains[nextGrainIndex].startWriting(grainLength);
+            
+            currentGrainIndex = nextGrainIndex;
+            samplesSinceLastGrainStart = 0;
         }
 
-        // Reverse read
-        int actualReadPos = delaySamples - 1 - reverseReadPos;
-
-        float delayedL = 0.0f;
-        float delayedR = 0.0f;
-
-        if (actualReadPos >= 0 && actualReadPos < delaySamples)
+        // ====================================================================
+        // WRITE PHASE: Write input to all active grains
+        // ====================================================================
+        for (int g = 0; g < numGrains; ++g)
         {
-            // The delay buffer already has the Hann window applied
-            delayedL = readDataL[actualReadPos];
-            delayedR = readDataR[actualReadPos];
+            auto& grain = grains[g];
+            
+            if (grain.isWriting)
+            {
+                auto* grainDataL = grain.bufferL.getWritePointer(0);
+                auto* grainDataR = grain.bufferR.getWritePointer(0);
+                
+                // Write raw input (no windowing during write)
+                grainDataL[grain.writePos] = inputL;
+                grainDataR[grain.writePos] = inputR;
+                
+                grain.writePos++;
+                
+                // Check if grain is full
+                if (grain.writePos >= grain.grainLength)
+                {
+                    grain.isWriting = false;
+                    grain.startReading();  // Transition to read mode
+                }
+            }
         }
 
-        // Feedback into the write buffer (window already applied above)
-        if (currentFeedback > 0.01f && reverseWritePos < delaySamples)
+        // ====================================================================
+        // READ PHASE: Read backwards from grains with windowing
+        // ====================================================================
+        float outputL = 0.0f;
+        float outputR = 0.0f;
+        int activeReaders = 0;
+
+        for (int g = 0; g < numGrains; ++g)
         {
-            writeDataL[reverseWritePos] += delayedL * currentFeedback;
-            writeDataR[reverseWritePos] += delayedR * currentFeedback;
+            auto& grain = grains[g];
+            
+            if (grain.isReading && grain.isFull)
+            {
+                auto* grainDataL = grain.bufferL.getReadPointer(0);
+                auto* grainDataR = grain.bufferR.getReadPointer(0);
+                
+                // Read BACKWARDS: as readPos increases, we read from end to start
+                int actualReadPos = grain.grainLength - 1 - grain.readPos;
+                
+                if (actualReadPos >= 0 && actualReadPos < grain.grainLength)
+                {
+                    float sampleL = grainDataL[actualReadPos];
+                    float sampleR = grainDataR[actualReadPos];
+                    
+                    // Apply Hann window based on read phase (0.0 to 1.0)
+                    float windowValue = calculateHannWindow(grain.readPhase);
+                    
+                    // Add windowed sample to output
+                    outputL += sampleL * windowValue;
+                    outputR += sampleR * windowValue;
+                    
+                    activeReaders++;
+                }
+                
+                // Advance read position and phase
+                grain.readPos++;
+                grain.readPhase = static_cast<float>(grain.readPos) / grain.grainLength;
+                
+                // Check if grain finished reading
+                if (grain.readPos >= grain.grainLength)
+                {
+                    grain.isReading = false;
+                }
+            }
         }
 
-        // Mix dry and wet
-        leftChannel[sample]  = inputL * (1.0f - currentMix) + delayedL * currentMix;
-        rightChannel[sample] = inputR * (1.0f - currentMix) + delayedR * currentMix;
-
-        // Increment positions
-        reverseWritePos++;
-        reverseReadPos++;
-
-        if (reverseWritePos >= delaySamples)
+        // Normalize output by number of active readers to prevent volume buildup
+        // With 50% overlap and Hann window, typically 2 grains overlap (COLA)
+        if (activeReaders > 0)
         {
-            reverseWritePos = 0;
-            currentReverseBuffer = 1 - currentReverseBuffer;
-
-            reverseBufferL[currentReverseBuffer].clear();
-            reverseBufferR[currentReverseBuffer].clear();
+            float normalization = 1.0f / std::sqrt(static_cast<float>(activeReaders));
+            outputL *= normalization;
+            outputR *= normalization;
         }
 
-        if (reverseReadPos >= delaySamples)
-            reverseReadPos = 0;
+        // ====================================================================
+        // FEEDBACK: Apply feedback to writing grains
+        // ====================================================================
+        if (currentFeedback > 0.01f)
+        {
+            for (int g = 0; g < numGrains; ++g)
+            {
+                auto& grain = grains[g];
+                
+                if (grain.isWriting && grain.writePos > 0)
+                {
+                    auto* grainDataL = grain.bufferL.getWritePointer(0);
+                    auto* grainDataR = grain.bufferR.getWritePointer(0);
+                    
+                    // Add feedback to current write position
+                    // Using cross-feedback for stereo width
+                    float feedbackL = outputL * currentFeedback + outputR * crossFB;
+                    float feedbackR = outputR * currentFeedback + outputL * crossFB;
+                    
+                    grainDataL[grain.writePos - 1] += feedbackL * 0.5f;
+                    grainDataR[grain.writePos - 1] += feedbackR * 0.5f;
+                }
+            }
+        }
+
+        // ====================================================================
+        // MIX: Blend dry and wet signals
+        // ====================================================================
+        leftChannel[sample] = inputL * (1.0f - currentMix) + outputL * currentMix;
+        rightChannel[sample] = inputR * (1.0f - currentMix) + outputR * currentMix;
+
+        // Increment grain timing counter
+        samplesSinceLastGrainStart++;
     }
 }
 

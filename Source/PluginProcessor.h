@@ -45,23 +45,63 @@ public:
     juce::AudioProcessorValueTreeState parameters;
     
 private:
-    static constexpr size_t maxWindowSize = 96000;
+    // Grain structure for granular reverse delay
+    struct ReverseGrain
+    {
+        juce::AudioBuffer<float> bufferL;
+        juce::AudioBuffer<float> bufferR;
+        
+        int writePos = 0;          // Current write position in grain
+        int readPos = 0;           // Current read position (counts up, reads backwards)
+        int grainLength = 0;       // Total length of this grain in samples
+        
+        bool isWriting = false;    // Grain is being filled
+        bool isReading = false;    // Grain is being read out
+        bool isFull = false;       // Grain is full and ready to read
+        
+        float readPhase = 0.0f;    // 0.0 to 1.0 for window calculation
+        
+        void reset()
+        {
+            writePos = 0;
+            readPos = 0;
+            isWriting = false;
+            isReading = false;
+            isFull = false;
+            readPhase = 0.0f;
+        }
+        
+        void startWriting(int length)
+        {
+            grainLength = length;
+            writePos = 0;
+            isWriting = true;
+            isFull = false;
+            
+            // Clear buffers
+            bufferL.clear();
+            bufferR.clear();
+        }
+        
+        void startReading()
+        {
+            readPos = 0;
+            readPhase = 0.0f;
+            isReading = true;
+            isFull = true;
+        }
+    };
 
     // Forward delay buffers
     juce::AudioBuffer<float> delayBufferL;
     juce::AudioBuffer<float> delayBufferR;
     int writePosition = 0;
     
-    // Reverse delay: dual buffers with crossfade
-    juce::AudioBuffer<float> reverseBufferL[2];
-    juce::AudioBuffer<float> reverseBufferR[2];
-    
-    int currentWriteBuffer = 0;
-    int writePos = 0;
-    int readPos = 0;
-    int crossfadePos = 0;
-    int currentGrainSize = 0;
-    bool isInCrossfade = false;
+    // Granular reverse delay - using 4 grains for smooth overlap
+    static constexpr int numGrains = 4;
+    ReverseGrain grains[numGrains];
+    int currentGrainIndex = 0;
+    int samplesSinceLastGrainStart = 0;
     
     double currentSampleRate = 44100.0;
     
@@ -69,7 +109,13 @@ private:
     juce::SmoothedValue<float> smoothedFeedback;
     juce::SmoothedValue<float> smoothedMix;
     
-    juce::dsp::WindowingFunction<float> window;
+    // Hann window calculation (inline for performance)
+    inline float calculateHannWindow(float phase)
+    {
+        // phase: 0.0 to 1.0
+        // Hann: 0.5 * (1 - cos(2π * phase))
+        return 0.5f * (1.0f - std::cos(juce::MathConstants<float>::twoPi * phase));
+    }
     
     // Processing methods
     void processForwardDelay(juce::AudioBuffer<float>& buffer, int numSamples, 
