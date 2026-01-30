@@ -66,6 +66,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelicReverseDelayAudioProc
         "lrOffset", "L/R Offset",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f));
 
+    // Overlap parameter: 50%, 62.5%, 75%, 87.5%
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        "overlap", "Overlap",
+        juce::NormalisableRange<float>(50.0f, 87.5f, 12.5f), 75.0f));
+
+    // Window type parameter: 0=Hann, 1=Root-Hann, 2=Tukey
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        "windowType", "Window Type",
+        juce::StringArray{"Hann", "Root-Hann", "Tukey"}, 0));
+
     return { params.begin(), params.end() };
 }
 
@@ -133,16 +143,13 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
 {
     currentSampleRate = sampleRate;
 
-    // Allocate buffers large enough for max delay time
     int maxBufferSize = static_cast<int>(sampleRate * 2.5);
     
-    // Main delay buffers for forward mode
     delayBufferL.setSize(1, maxBufferSize);
     delayBufferR.setSize(1, maxBufferSize);
     delayBufferL.clear();
     delayBufferR.clear();
 
-    // Initialize grain buffers
     for (int i = 0; i < numGrains; ++i)
     {
         grains[i].bufferL.setSize(1, maxBufferSize);
@@ -152,12 +159,10 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
         grains[i].reset();
     }
 
-    // Initialize positions
     writePosition = 0;
     currentGrainIndex = 0;
     samplesSinceLastGrainStart = 0;
 
-    // Initialize smoothed parameters
     smoothedDelayTime.reset(sampleRate, 0.05);
     smoothedFeedback.reset(sampleRate, 0.05);
     smoothedMix.reset(sampleRate, 0.05);
@@ -170,7 +175,6 @@ void AngelicReverseDelayAudioProcessor::prepareToPlay(double sampleRate, int sam
     smoothedFeedback.setCurrentAndTargetValue(feedback->load());
     smoothedMix.setCurrentAndTargetValue(mix->load());
 }
-
 
 void AngelicReverseDelayAudioProcessor::releaseResources()
 {
@@ -260,7 +264,6 @@ void AngelicReverseDelayAudioProcessor::processForwardDelay(
         float inputL = leftChannel[sample];
         float inputR = rightChannel[sample];
 
-        // Standard forward delay read
         int readPosL = writePosition - delaySamples;
         int readPosR = writePosition - delaySamples - lrOffsetSamples;
         
@@ -270,7 +273,6 @@ void AngelicReverseDelayAudioProcessor::processForwardDelay(
         float delayedL = delayDataL[readPosL];
         float delayedR = delayDataR[readPosR];
 
-        // Apply pitch shifting
         float pitchRatio = std::pow(2.0f, pitchShift / 12.0f);
         if (std::abs(pitchRatio - 1.0f) > 0.01f)
         {
@@ -281,7 +283,6 @@ void AngelicReverseDelayAudioProcessor::processForwardDelay(
             delayedR = delayedR * 0.5f + delayDataR[pitchReadR] * 0.5f;
         }
 
-        // Apply detune
         float detuneRatio = std::pow(2.0f, detune / 1200.0f);
         if (std::abs(detuneRatio - 1.0f) > 0.01f)
         {
@@ -290,7 +291,6 @@ void AngelicReverseDelayAudioProcessor::processForwardDelay(
             delayedL = delayedL * 0.7f + delayDataL[detuneReadL] * 0.3f;
         }
 
-        // Cross-feedback
         float feedbackL = delayedL * currentFeedback + delayedR * crossFB;
         float feedbackR = delayedR * currentFeedback + delayedL * crossFB;
 
@@ -312,12 +312,17 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
     auto* leftChannel = buffer.getWritePointer(0);
     auto* rightChannel = totalNumInputChannels > 1 ? buffer.getWritePointer(1) : leftChannel;
     
-    // Calculate grain length based on delay time
     int grainLength = static_cast<int>(delayTime * currentSampleRate);
     grainLength = juce::jlimit(100, grains[0].bufferL.getNumSamples(), grainLength);
     
-    // Calculate overlap interval (50% overlap = grainLength / 2)
-    int overlapInterval = grainLength / 2;
+    auto overlapParam = parameters.getRawParameterValue("overlap");
+    float overlapPercentage = overlapParam->load() / 100.0f;
+    
+    auto windowTypeParam = parameters.getRawParameterValue("windowType");
+    WindowType windowType = static_cast<WindowType>(static_cast<int>(windowTypeParam->load()));
+    
+    int overlapInterval = static_cast<int>(grainLength * (1.0f - overlapPercentage));
+    overlapInterval = juce::jmax(1, overlapInterval);
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
@@ -327,25 +332,19 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
         float inputL = leftChannel[sample];
         float inputR = rightChannel[sample];
 
-        // ====================================================================
-        // GRAIN MANAGEMENT: Start new grains at overlap intervals
-        // ====================================================================
+        // Start new grain at overlap intervals
         if (samplesSinceLastGrainStart >= overlapInterval)
         {
-            // Find next inactive grain
             int nextGrainIndex = (currentGrainIndex + 1) % numGrains;
-            
-            // Reset and start writing to new grain
-            grains[nextGrainIndex].reset();
-            grains[nextGrainIndex].startWriting(grainLength);
-            
-            currentGrainIndex = nextGrainIndex;
-            samplesSinceLastGrainStart = 0;
+            if (!grains[nextGrainIndex].isReading) {
+                grains[nextGrainIndex].reset();
+                grains[nextGrainIndex].startWriting(grainLength);
+                currentGrainIndex = nextGrainIndex;
+                samplesSinceLastGrainStart = 0;
+            }
         }
 
-        // ====================================================================
-        // WRITE PHASE: Write input to all active grains
-        // ====================================================================
+        // WRITE PHASE
         for (int g = 0; g < numGrains; ++g)
         {
             auto& grain = grains[g];
@@ -355,24 +354,20 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
                 auto* grainDataL = grain.bufferL.getWritePointer(0);
                 auto* grainDataR = grain.bufferR.getWritePointer(0);
                 
-                // Write raw input (no windowing during write)
                 grainDataL[grain.writePos] = inputL;
                 grainDataR[grain.writePos] = inputR;
                 
                 grain.writePos++;
                 
-                // Check if grain is full
                 if (grain.writePos >= grain.grainLength)
                 {
                     grain.isWriting = false;
-                    grain.startReading();  // Transition to read mode
+                    grain.startReading();
                 }
             }
         }
 
-        // ====================================================================
-        // READ PHASE: Read backwards from grains with windowing
-        // ====================================================================
+        // READ PHASE
         float outputL = 0.0f;
         float outputR = 0.0f;
         int activeReaders = 0;
@@ -386,7 +381,6 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
                 auto* grainDataL = grain.bufferL.getReadPointer(0);
                 auto* grainDataR = grain.bufferR.getReadPointer(0);
                 
-                // Read BACKWARDS: as readPos increases, we read from end to start
                 int actualReadPos = grain.grainLength - 1 - grain.readPos;
                 
                 if (actualReadPos >= 0 && actualReadPos < grain.grainLength)
@@ -394,21 +388,33 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
                     float sampleL = grainDataL[actualReadPos];
                     float sampleR = grainDataR[actualReadPos];
                     
-                    // Apply Hann window based on read phase (0.0 to 1.0)
-                    float windowValue = calculateHannWindow(grain.readPhase);
+                    // Apply selected window function
+                    float windowValue = 1.0f;
                     
-                    // Add windowed sample to output
+                    switch (windowType)
+                    {
+                        case WindowType::Hann:
+                            windowValue = calculateHannWindow(grain.readPhase);
+                            break;
+                            
+                        case WindowType::RootHann:
+                            windowValue = calculateRootHannWindow(grain.readPhase);
+                            break;
+                            
+                        case WindowType::Tukey:
+                            windowValue = calculateTukeyWindow(grain.readPhase, 0.5f);
+                            break;
+                    }
+                    
                     outputL += sampleL * windowValue;
                     outputR += sampleR * windowValue;
                     
                     activeReaders++;
                 }
                 
-                // Advance read position and phase
                 grain.readPos++;
                 grain.readPhase = static_cast<float>(grain.readPos) / grain.grainLength;
                 
-                // Check if grain finished reading
                 if (grain.readPos >= grain.grainLength)
                 {
                     grain.isReading = false;
@@ -416,18 +422,29 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
             }
         }
 
-        // Normalize output by number of active readers to prevent volume buildup
-        // With 50% overlap and Hann window, typically 2 grains overlap (COLA)
+        // NORMALIZATION
         if (activeReaders > 0)
         {
-            float normalization = 1.0f / std::sqrt(static_cast<float>(activeReaders));
-            outputL *= normalization;
-            outputR *= normalization;
+            float normFactor;
+            
+            if (windowType == WindowType::RootHann && overlapPercentage <= 0.55f)
+            {
+                normFactor = 1.0f / std::sqrt(static_cast<float>(activeReaders) * 0.5f);
+            }
+            else if (windowType == WindowType::Hann && overlapPercentage >= 0.7f)
+            {
+                normFactor = 0.58f / std::sqrt(static_cast<float>(activeReaders));
+            }
+            else
+            {
+                normFactor = (1.0f - overlapPercentage * 0.3f) / std::sqrt(static_cast<float>(activeReaders));
+            }
+            
+            outputL *= normFactor;
+            outputR *= normFactor;
         }
 
-        // ====================================================================
-        // FEEDBACK: Apply feedback to writing grains
-        // ====================================================================
+        // FEEDBACK
         if (currentFeedback > 0.01f)
         {
             for (int g = 0; g < numGrains; ++g)
@@ -439,8 +456,6 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
                     auto* grainDataL = grain.bufferL.getWritePointer(0);
                     auto* grainDataR = grain.bufferR.getWritePointer(0);
                     
-                    // Add feedback to current write position
-                    // Using cross-feedback for stereo width
                     float feedbackL = outputL * currentFeedback + outputR * crossFB;
                     float feedbackR = outputR * currentFeedback + outputL * crossFB;
                     
@@ -450,13 +465,10 @@ void AngelicReverseDelayAudioProcessor::processReverseDelay(
             }
         }
 
-        // ====================================================================
-        // MIX: Blend dry and wet signals
-        // ====================================================================
+        // MIX
         leftChannel[sample] = inputL * (1.0f - currentMix) + outputL * currentMix;
         rightChannel[sample] = inputR * (1.0f - currentMix) + outputR * currentMix;
 
-        // Increment grain timing counter
         samplesSinceLastGrainStart++;
     }
 }

@@ -12,9 +12,8 @@
 AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor(AngelicReverseDelayAudioProcessor& p)
     : AudioProcessorEditor(&p), audioProcessor(p)
 {
-    setSize(700, 500);
+    setSize(700, 650);
 
-    // Configure Delay Time Slider
     delayTimeSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     delayTimeSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(delayTimeSlider);
@@ -24,7 +23,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     delayTimeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "delayTime", delayTimeSlider);
 
-    // Configure Feedback Slider
     feedbackSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     feedbackSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(feedbackSlider);
@@ -34,7 +32,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     feedbackAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "feedback", feedbackSlider);
 
-    // Configure Mix Slider
     mixSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     mixSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(mixSlider);
@@ -44,7 +41,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     mixAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "mix", mixSlider);
 
-    // Configure Pitch Slider
     pitchSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     pitchSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(pitchSlider);
@@ -54,7 +50,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     pitchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "pitch", pitchSlider);
 
-    // Configure Detune Slider
     detuneSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     detuneSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(detuneSlider);
@@ -64,7 +59,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     detuneAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "detune", detuneSlider);
 
-    // Configure Cross Feedback Slider
     crossFBSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     crossFBSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(crossFBSlider);
@@ -74,7 +68,6 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     crossFBAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "crossFB", crossFBSlider);
 
-    // Configure L/R Offset Slider
     lrOffsetSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
     lrOffsetSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
     addAndMakeVisible(lrOffsetSlider);
@@ -84,6 +77,32 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     lrOffsetAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         audioProcessor.parameters, "lrOffset", lrOffsetSlider);
 
+    overlapSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    overlapSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 20);
+    overlapSlider.setTextValueSuffix("%");
+    addAndMakeVisible(overlapSlider);
+    overlapLabel.setText("Overlap", juce::dontSendNotification);
+    overlapLabel.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(overlapLabel);
+    overlapAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+        audioProcessor.parameters, "overlap", overlapSlider);
+
+    windowTypeCombo.addItem("Hann", 1);
+    windowTypeCombo.addItem("Root-Hann", 2);
+    windowTypeCombo.addItem("Tukey", 3);
+    addAndMakeVisible(windowTypeCombo);
+    windowTypeLabel.setText("Window Type", juce::dontSendNotification);
+    windowTypeLabel.setJustificationType(juce::Justification::centred);
+    addAndMakeVisible(windowTypeLabel);
+    windowTypeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+        audioProcessor.parameters, "windowType", windowTypeCombo);
+
+    // Configure Overlap Info Label
+    overlapInfoLabel.setJustificationType(juce::Justification::centred);
+    overlapInfoLabel.setFont(juce::Font(11.0f));
+    overlapInfoLabel.setColour(juce::Label::textColourId, juce::Colour(0xffcccccc));
+    addAndMakeVisible(overlapInfoLabel);
+
     // Configure Reverse Button
     reverseButton.setButtonText("Reverse");
     addAndMakeVisible(reverseButton);
@@ -92,10 +111,13 @@ AngelicReverseDelayAudioProcessorEditor::AngelicReverseDelayAudioProcessorEditor
     addAndMakeVisible(reverseLabel);
     reverseAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         audioProcessor.parameters, "reverse", reverseButton);
+
+    startTimerHz(30);
 }
 
 AngelicReverseDelayAudioProcessorEditor::~AngelicReverseDelayAudioProcessorEditor()
 {
+    stopTimer();
 }
 
 void AngelicReverseDelayAudioProcessorEditor::paint(juce::Graphics& g)
@@ -111,7 +133,7 @@ void AngelicReverseDelayAudioProcessorEditor::paint(juce::Graphics& g)
         juce::Justification::centred);
 
     g.setColour(juce::Colour(0xff16213e));
-    g.fillRoundedRectangle(20, 110, getWidth() - 40, 360, 10);
+    g.fillRoundedRectangle(20, 110, getWidth() - 40, 510, 10);
 }
 
 void AngelicReverseDelayAudioProcessorEditor::resized()
@@ -122,7 +144,7 @@ void AngelicReverseDelayAudioProcessorEditor::resized()
     int startX = 40;
     int startY = 130;
 
-    // Top row
+    // Row 1: Main controls
     delayTimeLabel.setBounds(startX, startY, knobSize, labelHeight);
     delayTimeSlider.setBounds(startX, startY + labelHeight, knobSize, knobSize);
 
@@ -135,20 +157,109 @@ void AngelicReverseDelayAudioProcessorEditor::resized()
     pitchLabel.setBounds(startX + (knobSize + spacing) * 3, startY, knobSize, labelHeight);
     pitchSlider.setBounds(startX + (knobSize + spacing) * 3, startY + labelHeight, knobSize, knobSize);
 
-    // Bottom row
-    int bottomY = startY + knobSize + labelHeight + 40;
+    // Row 2: Modulation and stereo controls
+    int row2Y = startY + knobSize + labelHeight + 40;
 
-    detuneLabel.setBounds(startX, bottomY, knobSize, labelHeight);
-    detuneSlider.setBounds(startX, bottomY + labelHeight, knobSize, knobSize);
+    detuneLabel.setBounds(startX, row2Y, knobSize, labelHeight);
+    detuneSlider.setBounds(startX, row2Y + labelHeight, knobSize, knobSize);
 
-    crossFBLabel.setBounds(startX + knobSize + spacing, bottomY, knobSize, labelHeight);
-    crossFBSlider.setBounds(startX + knobSize + spacing, bottomY + labelHeight, knobSize, knobSize);
+    crossFBLabel.setBounds(startX + knobSize + spacing, row2Y, knobSize, labelHeight);
+    crossFBSlider.setBounds(startX + knobSize + spacing, row2Y + labelHeight, knobSize, knobSize);
 
-    lrOffsetLabel.setBounds(startX + (knobSize + spacing) * 2, bottomY, knobSize, labelHeight);
-    lrOffsetSlider.setBounds(startX + (knobSize + spacing) * 2, bottomY + labelHeight, knobSize, knobSize);
+    lrOffsetLabel.setBounds(startX + (knobSize + spacing) * 2, row2Y, knobSize, labelHeight);
+    lrOffsetSlider.setBounds(startX + (knobSize + spacing) * 2, row2Y + labelHeight, knobSize, knobSize);
 
     // Reverse button
     int buttonX = startX + (knobSize + spacing) * 3;
-    reverseLabel.setBounds(buttonX, bottomY, knobSize, labelHeight);
-    reverseButton.setBounds(buttonX + 10, bottomY + labelHeight + 30, 80, 40);
+    reverseLabel.setBounds(buttonX, row2Y, knobSize, labelHeight);
+    reverseButton.setBounds(buttonX + 10, row2Y + labelHeight + 30, 80, 40);
+
+    // Row 3: Granular controls (only visible in reverse mode)
+    int row3Y = row2Y + knobSize + labelHeight + 50;
+    
+    overlapLabel.setBounds(startX, row3Y, knobSize, labelHeight);
+    overlapSlider.setBounds(startX, row3Y + labelHeight, knobSize, knobSize);
+    
+    // Window type combo box
+    int comboX = startX + knobSize + spacing;
+    windowTypeLabel.setBounds(comboX, row3Y, 120, labelHeight);
+    windowTypeCombo.setBounds(comboX, row3Y + labelHeight + 35, 120, 30);
+    
+    // Info label showing grain details
+    overlapInfoLabel.setBounds(comboX + 130, row3Y + labelHeight, 250, 70);
+}
+
+void AngelicReverseDelayAudioProcessorEditor::timerCallback()
+{
+    auto reverseParam = audioProcessor.parameters.getRawParameterValue("reverse");
+    bool isReverse = reverseParam->load() > 0.5f;
+
+    overlapSlider.setVisible(isReverse);
+    overlapLabel.setVisible(isReverse);
+    windowTypeCombo.setVisible(isReverse);
+    windowTypeLabel.setVisible(isReverse);
+    overlapInfoLabel.setVisible(isReverse);
+
+    // Update info label
+    if (isReverse)
+    {
+        auto overlapParam = audioProcessor.parameters.getRawParameterValue("overlap");
+        auto windowTypeParam = audioProcessor.parameters.getRawParameterValue("windowType");
+        
+        float overlapPercent = overlapParam->load();
+        int windowType = static_cast<int>(windowTypeParam->load());
+        
+        overlapInfoLabel.setText(getGrainInfoText(overlapPercent, windowType), 
+                                  juce::dontSendNotification);
+    }
+}
+
+juce::String AngelicReverseDelayAudioProcessorEditor::getGrainInfoText(float overlapPercent, int windowType)
+{
+    int typicalGrains = 0;
+    juce::String quality;
+    juce::String windowName;
+    juce::String colaStatus;
+    
+    switch (windowType)
+    {
+        case 0: windowName = "Hann"; break;
+        case 1: windowName = "Root-Hann"; break;
+        case 2: windowName = "Tukey"; break;
+        default: windowName = "Unknown"; break;
+    }
+    
+    // Determine grain count and quality
+    if (overlapPercent <= 50.0f)
+    {
+        typicalGrains = 2;
+        quality = "Efficient";
+        colaStatus = (windowType == 1) ? "Perfect COLA" : "Good COLA";
+    }
+    else if (overlapPercent <= 62.5f)
+    {
+        typicalGrains = 3;
+        quality = "Good";
+        colaStatus = (windowType == 0) ? "Good COLA" : "Fair COLA";
+    }
+    else if (overlapPercent <= 75.0f)
+    {
+        typicalGrains = 4;
+        quality = "Smooth";
+        colaStatus = (windowType == 0) ? "Excellent COLA" : "Good COLA";
+    }
+    else  // 87.5%
+    {
+        typicalGrains = 8;
+        quality = "Ultra-Smooth";
+        colaStatus = (windowType == 0) ? "Excellent COLA" : "Good COLA";
+    }
+    
+    juce::String text;
+    text << "Active Grains: " << typicalGrains << "\n";
+    text << "Quality: " << quality << "\n";
+    text << "Window: " << windowName << "\n";
+    text << colaStatus;
+    
+    return text;
 }
