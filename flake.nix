@@ -81,7 +81,7 @@
  
           # juce_gui_extra
           webkitgtk_4_1
-          webkitgtk_4_1.dev  # libwebkit2gtk-4.1-dev (or 4.0 for older systems)
+          webkitgtk_4_1.dev  # libwebkit2gtk-4.1-dev
           gtk3
           gtk3.dev
  
@@ -99,9 +99,6 @@
           
           buildInputs = buildInputs;
           
-          shellHook = ''
-            # export JUCE_PATH=
-          '';
         };
 
         devShells.default = self.devShells.${system}.build;
